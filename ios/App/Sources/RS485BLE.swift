@@ -20,6 +20,7 @@ final class RS485BLEManager: NSObject {
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
     private var scanFilter: String?
+    private var pendingScan = false
     private var discoveredOrder: [UUID] = []
     private var discovered: [UUID: [String: Any]] = [:]
     private var serviceList: [[String: Any]] = []
@@ -38,9 +39,16 @@ final class RS485BLEManager: NSObject {
     @objc func bleStartScan(_ filter: String?) {
         scanFilter = (filter?.isEmpty ?? true) ? nil : filter
         guard central.state == .poweredOn else {
+            if central.state == .unknown || central.state == .resetting {
+                pendingScan = true
+                emit(["type": "scanStarted"])
+                return
+            }
+            pendingScan = false
             emit(["type": "error", "error": "蓝牙不可用：" + stateName(central.state)])
             return
         }
+        pendingScan = false
         discovered.removeAll()
         discoveredOrder.removeAll()
         central.scanForPeripherals(withServices: nil, options: nil)
@@ -48,6 +56,7 @@ final class RS485BLEManager: NSObject {
     }
 
     @objc func bleStopScan() {
+        pendingScan = false
         if central.isScanning { central.stopScan() }
         emit(["type": "scanStopped"])
     }
@@ -96,15 +105,6 @@ final class RS485BLEManager: NSObject {
         let withoutRsp = ch.properties.contains(.writeWithoutResponse)
         let type: CBCharacteristicWriteType = withoutRsp ? .withoutResponse : .withResponse
         let maxLen = max(20, min(p.maximumWriteValueLength(for: type), 180))
-        // 记录真实写入路径：MTU / 是否分包。分包过多时透传模块会把一整帧拆成几段发出，
-        // 车端收到的就是残缺帧，这是"有 TX 无 RX"的重要嫌疑点，必须落进日志。
-        DiagLog.shared.write("TX", clean.uppercased() + " (\(data.count)B)"
-            + " | type=" + (withoutRsp ? "withoutResponse" : "withResponse")
-            + " | maxWriteLen=" + String(p.maximumWriteValueLength(for: type))
-            + " max=" + String(maxLen)
-            + (data.count > maxLen
-               ? " | 分包 " + String((data.count + maxLen - 1) / maxLen) + " 次"
-               : " | 单次写入"))
         sendChunks(data: data, char: ch, type: type, maxLen: maxLen)
         emit(["type": "tx", "hex": clean.uppercased(), "len": data.count])
         return true
@@ -182,8 +182,6 @@ final class RS485BLEManager: NSObject {
 
     private func emit(_ obj: [String: Any]) {
         let s = jsonString(obj)
-        // 所有原生事件（含每一次 RX 原始字节、连接/服务/订阅结果、错误）同步写入日志文件
-        DiagLog.shared.write("EV", s)
         if let sink = sink {
             sink(s)
         }
@@ -212,9 +210,20 @@ extension RS485BLEManager: CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         emit(["type": "state", "state": stateName(central.state)])
-        if central.state != .poweredOn && central.isScanning {
-            central.stopScan()
-            emit(["type": "scanStopped"])
+        if central.state == .poweredOn {
+            if pendingScan {
+                pendingScan = false
+                bleStartScan(scanFilter)
+            }
+        } else {
+            if pendingScan && central.state != .unknown && central.state != .resetting {
+                pendingScan = false
+                emit(["type": "error", "error": "蓝牙不可用：" + stateName(central.state)])
+            }
+            if central.isScanning {
+                central.stopScan()
+                emit(["type": "scanStopped"])
+            }
         }
     }
 
@@ -225,7 +234,9 @@ extension RS485BLEManager: CBCentralManagerDelegate {
             if !name.localizedCaseInsensitiveContains(f) { return }
         }
         let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? "(未命名)"
-        let info: [String: Any] = ["type": "device", "id": peripheral.identifier.uuidString, "name": name, "rssi": RSSI.intValue]
+        let serviceUUIDs = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        let hasFFE0 = serviceUUIDs.contains(CBUUID(string: "FFE0"))
+        let info: [String: Any] = ["type": "device", "id": peripheral.identifier.uuidString, "name": name, "rssi": RSSI.intValue, "hasFFE0": hasFFE0]
         if discovered[peripheral.identifier] == nil { discoveredOrder.append(peripheral.identifier) }
         discovered[peripheral.identifier] = info
         emit(info)

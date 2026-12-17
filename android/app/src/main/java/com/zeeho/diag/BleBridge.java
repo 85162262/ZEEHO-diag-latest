@@ -854,11 +854,21 @@ public class BleBridge {
     private boolean writeGatt(byte[] data) {
         if (gatt == null || writeChar == null) return false;
         int props = writeChar.getProperties();
-        boolean noRsp = (props & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0;
-        boolean withRsp = (props & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0;
-        if (noRsp) {
-            // NO_RESPONSE 写：必须手动按 MTU 分包——协议栈不会自动拆，超长部分会被静默截断
-            // （仅声明 WriteWithoutResponse 的特征用 DEFAULT 写会被 GATT_WRITE_NOT_PERMITTED 拒绝）
+        // 官方 App 同款写类型选择
+        if ((props & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                && (props & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0) {
+            writeChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            writeChar.setValue(data);
+            try {
+                if (!gatt.writeCharacteristic(writeChar)) {
+                    emitError("写入失败");
+                    return false;
+                }
+            } catch (SecurityException e) {
+                emitError("写入失败：权限被拒");
+                return false;
+            }
+        } else {
             writeChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
             int max = mtu > 0 ? Math.min(mtu - 3, 180) : 20;
             if (data.length <= max) {
@@ -875,32 +885,7 @@ public class BleBridge {
             } else {
                 writeChunks(data, 0, max);
             }
-        } else if (withRsp) {
-            // 仅声明 WRITE 的特征：用 DEFAULT（带响应），协议栈会自动拆包，无需手动分包
-            writeChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-            writeChar.setValue(data);
-            try {
-                if (!gatt.writeCharacteristic(writeChar)) {
-                    emitError("写入失败");
-                    return false;
-                }
-            } catch (SecurityException e) {
-                emitError("写入失败：权限被拒");
-                return false;
-            }
-        } else {
-            emitError("写特征不可写（缺少 WRITE/WRITE_NO_RESPONSE 属性）");
-            return false;
         }
-        // 记录真实写入路径：MTU / 是否分包。分包过多时透传模块会把一整帧拆成几段发出，
-        // 车端收到的就是残缺帧，这是"有 TX 无 RX"的重要嫌疑点，必须落进日志。
-        int maxInfo = mtu > 0 ? Math.min(mtu - 3, 180) : 20;
-        DiagLog.get(activity).write("TX", bytesToHex(data) + " (" + data.length + "B)"
-                + " | props=0x" + Integer.toHexString(props)
-                + " | mtu=" + mtu + " max=" + maxInfo
-                + (data.length > maxInfo
-                ? " | 分包 " + ((data.length + maxInfo - 1) / maxInfo) + " 次"
-                : " | 单次写入"));
         JSONObject o = put(evt("tx"), "hex", bytesToHex(data));
         put(o, "len", data.length);
         emit(o);
@@ -1035,12 +1020,7 @@ public class BleBridge {
 
     private void emit(JSONObject o) {
         String s = o.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
-        // 所有原生事件（含每一次 RX 原始字节、连接/服务/订阅结果、错误）同步写入日志文件
-        DiagLog.get(activity).write("EV", s);
-        // ⚠ 必须以【JSON 字符串字面量】回推：页面按 JSON.parse(str) 解析事件。
-        // 直接拼对象字面量时页面拿到的是对象，JSON.parse(对象) 会转成 "[object Object]"
-        // 后抛错并被 catch 吞掉，导致【所有原生事件被静默丢弃】——只表现为"只有 TX"。
-        activity.eval("window.__r485Event&&window.__r485Event(" + JSONObject.quote(s) + ");");
+        activity.eval("window.__r485Event&&window.__r485Event(" + s + ");");
     }
 
     public void destroy() {

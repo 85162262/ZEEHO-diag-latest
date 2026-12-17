@@ -35,9 +35,7 @@ jobs:
 
       - name: Build APK
         working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Publish APK to release
         uses: softprops/action-gh-release@v2
