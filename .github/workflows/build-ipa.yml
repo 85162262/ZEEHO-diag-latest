@@ -22,16 +22,22 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install xcodegen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate project and build
+        shell: bash
         run: |
           set -eo pipefail
           cd ios
           xcodegen generate
           xcodebuild -project ZeehoDiag.xcodeproj -scheme ZeehoDiag -configuration Release \
-            -sdk iphoneos -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" ONLY_ACTIVE_ARCH=NO ARCHS=arm64 \
             build 2>&1 | tee xcodebuild.log
 
       - name: Package IPA
