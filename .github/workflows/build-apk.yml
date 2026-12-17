@@ -48,5 +48,5 @@ jobs:
             - 安装：手机开启「允许安装未知来源应用」后直接点击 APK 安装
             - 构建提交：${{ github.sha }}
           files: android/app/build/outputs/apk/release/app-release.apk
-          overwrite: true
+          overwrite_files: true
           make_latest: true

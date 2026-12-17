@@ -23,10 +23,15 @@ jobs:
 
       - name: Install xcodegen
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen --version
+            exit 0
           fi
-          xcodegen --version
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-tool"
+          echo "$RUNNER_TEMP/xcodegen-tool/xcodegen/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/xcodegen-tool/xcodegen/bin/xcodegen" --version
 
       - name: Generate project and build
         shell: bash
@@ -48,11 +53,13 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ZeehoDiag.app Payload/
           # TrollStore 平台权限（私有蓝牙框架探测/官方诊断仪支持实验）
-          brew install ldid
+          curl -fsSL -o "$RUNNER_TEMP/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x "$RUNNER_TEMP/ldid"
           echo '<?xml version="1.0" encoding="UTF-8"?>' > entitlements.plist
           echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' >> entitlements.plist
           echo '<plist version="1.0"><dict><key>platform-application</key><true/><key>com.apple.private.security.no-container</key><true/><key>get-task-allow</key><true/><key>task_for_pid-allow</key><true/></dict></plist>' >> entitlements.plist
-          ldid -Sentitlements.plist Payload/ZeehoDiag.app/ZeehoDiag
+          "$RUNNER_TEMP/ldid" -Sentitlements.plist Payload/ZeehoDiag.app/ZeehoDiag
           zip -qry ../ZeehoDiag.ipa Payload
           ls -la ../ZeehoDiag.ipa
 
@@ -67,7 +74,7 @@ jobs:
             - 安装：TrollStore 中点击 + 选择本 IPA 即可，永久签名不掉签
             - 构建提交：${{ github.sha }}
           files: ZeehoDiag.ipa
-          overwrite: true
+          overwrite_files: true
           make_latest: true
 
       - name: Collect build log on failure
@@ -83,4 +90,4 @@ jobs:
           tag_name: diag-latest
           name: 极核无线诊断 iOS IPA（巨魔/TrollStore）
           files: ios/xcodebuild-tail.log
-          overwrite: true
+          overwrite_files: true
